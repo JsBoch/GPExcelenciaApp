@@ -32,18 +32,21 @@ class ImpresionAjusteVentaController extends Controller
         abort_unless($ajuste->estado === 'APROBADO', 422,
             'Solo se pueden imprimir ajustes comerciales aprobados.');
 
-        $detalles = DB::table('adm_ajustes_venta_detalle')
-            ->where('idajuste', $id)
-            ->orderBy('iddetalleajuste')
-            ->get([
-                'iddetallecotizacion',
-                'descripcion',
-                'cantidad_anterior',
-                'cantidad_nueva',
-                'total_anterior',
-                'total_nuevo',
-                'diferencia',
-            ]);
+       
+$detalles = DB::table('adm_ajustes_venta_detalle')
+    ->where('idajuste', $id)
+    ->orderBy('iddetalleajuste')
+    ->get([
+        'iddetallecotizacion',
+        'tipo_cambio', // Necesario para identificar ajustes generales
+        'descripcion',
+        'cantidad_anterior',
+        'cantidad_nueva',
+        'total_anterior',
+        'total_nuevo',
+        'diferencia',
+    ]);
+
 
         abort_if($detalles->isEmpty(), 422, 'El ajuste no tiene renglones.');
 
