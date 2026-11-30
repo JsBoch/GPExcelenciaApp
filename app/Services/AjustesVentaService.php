@@ -124,6 +124,121 @@ class AjustesVentaService
             + $this->dineroACentavos($suma, true);
     }
 
+    /** Ajuste comercial general: no modifica renglones ni el valor almacenado en la cotización. */
+    public function registrarGeneral(array $datos, int $idUsuario): array
+    {
+        return DB::transaction(function () use ($datos, $idUsuario) {
+            $cotizacion = DB::table('adm_cotizacion')
+                ->where('idcotizacion', $datos['idcotizacion'])
+                ->lockForUpdate()->first();
+
+            if (!$cotizacion || !in_array((int) $cotizacion->estado, [4, 5, 6], true)) {
+                $this->error('idcotizacion', 'Cotización no disponible para ajustes generales.');
+            }
+            if (!$cotizacion->idcliente || $cotizacion->total === null) {
+                $this->error('idcotizacion', 'Faltan datos comerciales de la cotización.');
+            }
+
+            // La idempotencia exige que el UUID no pueda reutilizarse con otro contenido.
+            $previo = DB::table('adm_ajustes_venta')
+                ->where('uuid_operacion', $datos['uuid_operacion'])->first();
+            if ($previo) {
+                $detallePrevio = DB::table('adm_ajustes_venta_detalle')
+                    ->where('idajuste', $previo->idajuste)->first();
+                $monto = $this->dineroACentavos($datos['monto_ajuste']);
+                $delta = $datos['tipo_ajuste'] === 'REDUCCION' ? -$monto : $monto;
+                if ((int) $previo->idcotizacion !== (int) $datos['idcotizacion'] ||
+                    (int) $previo->idusuario_solicita !== $idUsuario ||
+                    $previo->tipo_ajuste !== $datos['tipo_ajuste'] ||
+                    $previo->motivo !== $datos['motivo'] ||
+                    (string) ($previo->observaciones ?? '') !== (string) ($datos['observaciones'] ?? '') ||
+                    !$detallePrevio || $detallePrevio->tipo_cambio !== 'GENERAL' ||
+                    $this->dineroACentavos($previo->diferencia, true) !== $delta) {
+                    $this->error('uuid_operacion', 'Este UUID ya pertenece a una operación diferente.');
+                }
+                return ['idajuste' => (int) $previo->idajuste, 'estado' => $previo->estado, 'reutilizado' => true];
+            }
+
+            if (DB::table('adm_ajustes_venta')
+                ->where('idcotizacion', $cotizacion->idcotizacion)
+                ->whereIn('estado', ['BORRADOR', 'SOLICITADO'])->exists()) {
+                $this->error('idcotizacion', 'Ya existe una solicitud pendiente para esta cotización.');
+            }
+
+            $montoAjuste = $this->dineroACentavos($datos['monto_ajuste']);
+            if ($montoAjuste <= 0) {
+                $this->error('monto_ajuste', 'El importe del ajuste debe ser mayor a cero.');
+            }
+            $delta = $datos['tipo_ajuste'] === 'REDUCCION' ? -$montoAjuste : $montoAjuste;
+            $base = $this->totalVigente((int) $cotizacion->idcotizacion, $cotizacion->total);
+            $nuevo = $base + $delta;
+            if ($nuevo < 0 || $nuevo > 9999999999999999) {
+                $this->error('monto_ajuste', 'El importe comercial resultante está fuera de rango.');
+            }
+            $now = now();
+            $idAjuste = DB::table('adm_ajustes_venta')->insertGetId([
+                'idcotizacion' => $cotizacion->idcotizacion,
+                'idpedidoproduccion' => null,
+                'idcliente' => $cotizacion->idcliente,
+                'tipo_ajuste' => $datos['tipo_ajuste'],
+                'motivo' => $datos['motivo'],
+                'observaciones' => $datos['observaciones'] ?? null,
+                'fecha_solicitud' => $now,
+                'estado' => 'SOLICITADO',
+                'estado_produccion' => 'NO_EVALUADO',
+                'estado_fel' => 'NO_EVALUADO',
+                'estado_cxc' => 'NO_EVALUADO',
+                'monto_original' => $cotizacion->total,
+                'monto_anterior' => $this->centavosADinero($base),
+                'monto_nuevo' => $this->centavosADinero($nuevo),
+                'diferencia' => $this->centavosADinero($delta),
+                'idusuario_solicita' => $idUsuario,
+                'uuid_operacion' => $datos['uuid_operacion'],
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+
+            // Renglón COMERCIAL documental: sin vínculo a ningún ítem de la cotización.
+            DB::table('adm_ajustes_venta_detalle')->insert([
+                'idajuste' => $idAjuste,
+                'iddetallecotizacion' => null,
+                'iddetallepedidoproduccion' => null,
+                'tipo_cambio' => 'GENERAL',
+                'descripcion' => 'AJUSTE GENERAL AL TOTAL DE LA COTIZACIÓN',
+                'cantidad_anterior' => null,
+                'cantidad_nueva' => null,
+                'precio_anterior' => null,
+                'precio_nuevo' => null,
+                'total_anterior' => $this->centavosADinero($base),
+                'total_nuevo' => $this->centavosADinero($nuevo),
+                'diferencia' => $this->centavosADinero($delta),
+                'datos_anteriores' => json_encode([
+                    'modalidad' => 'GENERAL',
+                    'total_actual_cotizacion' => (string) $cotizacion->total,
+                    'total_general_referencia' => (string) ($cotizacion->total_general ?? ''),
+                    'advertencia' => 'La referencia bruta puede diferir del total neto por impuestos y descuentos.',
+                ], JSON_UNESCAPED_UNICODE),
+                'datos_nuevos' => json_encode(['modalidad' => 'GENERAL', 'delta' => $this->centavosADinero($delta)]),
+                'created_at' => $now,
+                'updated_at' => $now,
+            ]);
+            DB::table('adm_ajustes_venta_eventos')->insert([
+                'idajuste' => $idAjuste, 'idusuario' => $idUsuario,
+                'accion' => 'SOLICITAR', 'estado_anterior' => null,
+                'estado_nuevo' => 'SOLICITADO',
+                'descripcion' => 'Ajuste comercial GENERAL registrado; sin modificación de ítems.',
+                'fecha_evento' => $now,
+            ]);
+            return [
+                'idajuste' => $idAjuste, 'estado' => 'SOLICITADO',
+                'monto_anterior' => $this->centavosADinero($base),
+                'monto_nuevo' => $this->centavosADinero($nuevo),
+                'diferencia' => $this->centavosADinero($delta),
+                'reutilizado' => false,
+            ];
+        }, 3);
+    }
+
     public function registrar(array $datos, int $idUsuario): array
     {
         return DB::transaction(function () use ($datos, $idUsuario) {
@@ -316,13 +431,13 @@ class AjustesVentaService
                     $datos['tipo_ajuste'] === 'REDUCCION'
                     && !($cantidadNueva <= $cantidadAnterior && $totalNuevo < $totalAnterior)
                 ) {
-                    $this->error("detalles.$indice", 'La reducción debe disminuir el importe sin aumentar la cantidad.');
+                    $this->error("detalles.$indice", 'La reducción debe disminuir cantidad e importe.');
                 }
                 if (
                     $datos['tipo_ajuste'] === 'AUMENTO'
                     && !($cantidadNueva >= $cantidadAnterior && $totalNuevo > $totalAnterior)
                 ) {
-                    $this->error("detalles.$indice", 'El aumento debe incrementar el importe sin disminuir la cantidad.');
+                    $this->error("detalles.$indice", 'El aumento debe incrementar cantidad e importe.');
                 }
 
                 $delta = $totalNuevo - $totalAnterior;
@@ -437,11 +552,18 @@ class AjustesVentaService
             if ((int) $ajuste->idusuario_solicita === $idUsuario) {
                 $this->error('idajuste', 'El solicitante no puede aprobar su propio ajuste.');
             }
-            if (!in_array((int) $cotizacion->estado, [5, 6], true)) {
+            $esGeneral = DB::table('adm_ajustes_venta_detalle')
+                ->where('idajuste', $idAjuste)
+                ->where('tipo_cambio', 'GENERAL')
+                ->whereNull('iddetallecotizacion')
+                ->exists();
+
+            if (!in_array((int) $cotizacion->estado, $esGeneral ? [4, 5, 6] : [5, 6], true)) {
                 $this->error('idajuste', 'La cotización dejó de estar habilitada para ajustes.');
             }
-
-            $this->validarCotizacionSimple($cotizacion);
+            if (!$esGeneral) {
+                $this->validarCotizacionSimple($cotizacion);
+            }
 
             $montoVigente = $this->totalVigente((int) $cotizacion->idcotizacion, $cotizacion->total);
             if ($this->dineroACentavos($ajuste->monto_anterior) !== $montoVigente) {
@@ -456,6 +578,23 @@ class AjustesVentaService
 
             $diferencia = 0;
             foreach ($detalles as $detalleAjuste) {
+                if ($esGeneral) {
+                    if ($detalles->count() !== 1 ||
+                        $detalleAjuste->tipo_cambio !== 'GENERAL' ||
+                        $detalleAjuste->iddetallecotizacion !== null ||
+                        $this->dineroACentavos($detalleAjuste->total_anterior) !== $montoVigente) {
+                        $this->error('idajuste', 'El ajuste general no concilia con la cotización.');
+                    }
+                    $delta = $this->dineroACentavos($detalleAjuste->total_nuevo)
+                        - $this->dineroACentavos($detalleAjuste->total_anterior);
+                    if (($ajuste->tipo_ajuste === 'REDUCCION' && $delta >= 0) ||
+                        ($ajuste->tipo_ajuste === 'AUMENTO' && $delta <= 0) ||
+                        $delta !== $this->dineroACentavos($detalleAjuste->diferencia, true)) {
+                        $this->error('idajuste', 'La diferencia general es inconsistente.');
+                    }
+                    $diferencia += $delta;
+                    continue;
+                }
                 $detalle = DB::table('adm_detalle_cotizacion')
                     ->where('idcotizacion', $cotizacion->idcotizacion)
                     ->where('iddetallecotizacion', $detalleAjuste->iddetallecotizacion)
@@ -499,7 +638,8 @@ class AjustesVentaService
                             'a las condiciones originales de la cotización.'
                     );
                 }
-                
+
+
                 if (
                     (int) $detalleAjuste->cantidad_anterior !== $vigente['cantidad']
                     || $this->dineroACentavos($detalleAjuste->total_anterior) !== $vigente['total']

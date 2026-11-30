@@ -88,8 +88,8 @@
             @foreach ($detalles as $detalle)
                 <tr>
                     <td>{{ $detalle->descripcion ?: 'Renglón ' . $detalle->iddetallecotizacion }}</td>
-                    <td class="right">{{ number_format((float) $detalle->cantidad_anterior, 0) }}</td>
-                    <td class="right">{{ number_format((float) $detalle->cantidad_nueva, 0) }}</td>
+                    <td class="right">{{ $detalle->tipo_cambio === 'GENERAL' ? '—' : number_format((float) $detalle->cantidad_anterior, 0) }}</td>
+                    <td class="right">{{ $detalle->tipo_cambio === 'GENERAL' ? '—' : number_format((float) $detalle->cantidad_nueva, 0) }}</td>
                     <td class="right">Q {{ number_format((float) $detalle->total_anterior, 2) }}</td>
                     <td class="right">Q {{ number_format((float) $detalle->total_nuevo, 2) }}</td>
                     <td class="right {{ (float) $detalle->diferencia < 0 ? 'negative' : 'positive' }}">{{ (float) $detalle->diferencia > 0 ? '+' : '' }}Q {{ number_format((float) $detalle->diferencia, 2) }}</td>
