@@ -31,6 +31,8 @@ use App\Http\Controllers\LogisticaProduccionController;
 use App\Http\Controllers\LogisticaVentasController;
 use App\Http\Controllers\AjustesVentaController;
 use App\Http\Controllers\ImpresionAjusteVentaController;
+use App\Http\Controllers\AjusteVentaGeneralController;
+
 
 //
 // Route::get('/user', function (Request $request) {
@@ -795,6 +797,9 @@ Route::get(
         '/ajustes-ventas/{id}/rechazar',
         [AjustesVentaController::class, 'rechazar']
     )->whereNumber('id');
+
+    Route::post('/ajustes-ventas/general', [AjusteVentaGeneralController::class, 'store']);
+
 
     Route::get(
         '/ajustes-ventas/resumen',
