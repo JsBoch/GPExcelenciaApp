@@ -1409,6 +1409,27 @@ class MonitorFacturacionController extends Controller
     }
 
 
+    private function esCxCHistoricaDeOtroCliente(
+    AdmCuentasPorCobrar $cxc,
+    AdmCotizacion $cotizacion
+): bool {
+    if (
+        (int) $cxc->estado !== 0 ||
+        (int) $cxc->idcliente === (int) $cotizacion->idcliente ||
+        empty($cxc->idfactura) ||
+        round((float) $cxc->monto_pagado, 2) !== 0.00
+    ) {
+        return false;
+    }
+
+    // La cuenta debe pertenecer a una factura anterior
+    // certificada y posteriormente anulada.
+    return AdmFacturacion::where('idfactura', $cxc->idfactura)
+        ->where('idcotizacion', $cotizacion->idcotizacion)
+        ->where('resultado', 'S')
+        ->where('estado', 0)
+        ->exists();
+}
 
     public function generarXMLFactura(Request $request, $idcotizacion)
     {
@@ -2194,32 +2215,47 @@ class MonitorFacturacionController extends Controller
 
         $cxcPrevia = $cxcExistente->first();
 
-        if ($cxcPrevia) {
+if ($cxcPrevia) {
 
-            if ((int) $cxcPrevia->estado !== 0) {
-                return response()->json([
-                    'resultado' => false,
-                    'mensaje' => 'Esta cotización ya tiene una cuenta por cobrar activa. Verifique antes de certificar.',
-                ], 409);
-            }
+    if ((int) $cxcPrevia->estado !== 0) {
+        return response()->json([
+            'resultado' => false,
+            'mensaje' =>
+                'Esta cotización ya tiene una cuenta por cobrar activa.',
+        ], 409);
+    }
 
-            if ((int) $cxcPrevia->idcliente !== (int) $cotizacionCXC->idcliente) {
-                return response()->json([
-                    'resultado' => false,
-                    'mensaje' => 'La cuenta por cobrar anulada pertenece a otro cliente. Revisión contable requerida.',
-                ], 409);
-            }
+    $historicaOtroCliente =
+        $this->esCxCHistoricaDeOtroCliente(
+            $cxcPrevia,
+            $cotizacionCXC
+        );
 
-            if (
-                round((float) $cxcPrevia->monto_pagado, 2) != 0.00
-                || round((float) $cxcPrevia->saldo_pendiente, 2) != 0.00
-            ) {
-                return response()->json([
-                    'resultado' => false,
-                    'mensaje' => 'La cuenta por cobrar anulada conserva importes. Revisión contable requerida.',
-                ], 409);
-            }
-        }
+    if (
+        (int) $cxcPrevia->idcliente !==
+        (int) $cotizacionCXC->idcliente &&
+        !$historicaOtroCliente
+    ) {
+        return response()->json([
+            'resultado' => false,
+            'mensaje' =>
+                'La CxC anterior pertenece a otro cliente y no cumple las condiciones para refacturar.',
+        ], 409);
+    }
+
+    // La CxC histórica de otro cliente se conserva intacta.
+    // Su saldo anterior no se traslada a la nueva factura.
+    if (
+    !$historicaOtroCliente &&
+    round((float) $cxcPrevia->monto_pagado, 2) != 0.00
+) {
+        return response()->json([
+            'resultado' => false,
+            'mensaje' =>
+                'La cuenta por cobrar anulada conserva importes. Revisión contable requerida.',
+        ], 409);
+    }
+}
         //===================================================================
 
         // Bloque 2: FCAM con intentos persistentes. La integración nueva permanece
@@ -2588,35 +2624,48 @@ class MonitorFacturacionController extends Controller
 
                     $cxcoriginal = $cuentasExistentes->first();
 
-                    if ($cxcoriginal) {
+$historicaOtroCliente = false;
 
-                        if ((int) $cxcoriginal->estado !== 0) {
-                            throw new \RuntimeException(
-                                'La cotización ya tiene una CxC activa.'
-                            );
-                        }
+if ($cxcoriginal) {
 
-                        if (
-                            (int) $cxcoriginal->idcliente !==
-                            (int) $cotizacion->idcliente
-                        ) {
-                            throw new \RuntimeException(
-                                'El cliente de la CxC no coincide con la cotización.'
-                            );
-                        }
+    if ((int) $cxcoriginal->estado !== 0) {
+        throw new \RuntimeException(
+            'La cotización ya tiene una CxC activa.'
+        );
+    }
 
-                        if (
-                            round((float) $cxcoriginal->monto_pagado, 2) != 0.00
-                            || round((float) $cxcoriginal->saldo_pendiente, 2) != 0.00
-                        ) {
-                            throw new \RuntimeException(
-                                'La CxC anulada conserva importes. Revisión requerida.'
-                            );
-                        }
-                    }
+    $historicaOtroCliente =
+        $this->esCxCHistoricaDeOtroCliente(
+            $cxcoriginal,
+            $cotizacion
+        );
+
+    if (
+        (int) $cxcoriginal->idcliente !==
+        (int) $cotizacion->idcliente &&
+        !$historicaOtroCliente
+    ) {
+        throw new \RuntimeException(
+            'La CxC anterior pertenece a otro cliente y requiere revisión.'
+        );
+    }
+
+    if (
+    !$historicaOtroCliente &&
+    round((float) $cxcoriginal->monto_pagado, 2) != 0.00
+) {
+        throw new \RuntimeException(
+            'La CxC anulada conserva importes. Revisión requerida.'
+        );
+    }
+}
                     //==================================
 
-                    if ($cxcoriginal && $cxcoriginal->estado == 0) {
+                    if (
+    $cxcoriginal &&
+    (int) $cxcoriginal->estado === 0 &&
+    !$historicaOtroCliente
+) {
                         //Reactivar (ya estaba anulada)
                         // $montoOriginal = (float) $cotizacion->total_general;
                         // $descuento     = (float) ($cotizacion->descuento_monto ?? 0);
@@ -2650,7 +2699,7 @@ class MonitorFacturacionController extends Controller
                             'estado'             => 1, // reactivada
                             'fecha_creacion'     => now(),
                         ]);
-                    } elseif (!$cxcoriginal) {
+                    } elseif (!$cxcoriginal || $historicaOtroCliente) {
                         // 🆕 Crear una nueva si no existe
                         $correlativoCXC = Correlativo::lockForUpdate()->find('adm_cuentas_porcobrar');
                         if (!$correlativoCXC) {
