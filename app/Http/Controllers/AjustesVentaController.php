@@ -19,7 +19,7 @@ class AjustesVentaController extends Controller
         $filtros = $request->validate([
             'fecha_inicio' => 'nullable|date_format:Y-m-d',
             'fecha_fin' => 'nullable|date_format:Y-m-d|after_or_equal:fecha_inicio',
-            'estado' => 'nullable|in:BORRADOR,SOLICITADO,APROBADO,RECHAZADO,ANULADO',
+            'estado' => 'nullable|in:BORRADOR,SOLICITADO,DEVUELTO,APROBADO,RECHAZADO,ANULADO',
             'tipo_ajuste' => 'nullable|in:REDUCCION,AUMENTO,CANCELACION,ESPECIFICACIONES',
             'idcotizacion' => 'nullable|integer|min:1',
             'idcliente' => 'nullable|integer|min:1',
@@ -45,6 +45,7 @@ class AjustesVentaController extends Controller
                 'a.fecha_solicitud',
                 'a.fecha_aprobacion',
                 'a.fecha_efectiva',
+                'a.periodo_aplicacion',
                 'a.estado',
                 'a.estado_produccion',
                 'a.estado_fel',
@@ -83,7 +84,7 @@ class AjustesVentaController extends Controller
         }
 
         // Para consultar las solicitudes se utiliza fecha_solicitud.
-        // Los reportes comerciales usarán fecha_efectiva.
+        // Los reportes comerciales usarán periodo_aplicacion.
         if (!empty($filtros['fecha_inicio'])) {
             $query->where(
                 'a.fecha_solicitud',
@@ -209,12 +210,12 @@ class AjustesVentaController extends Controller
             $base->where('a.idcliente', $filtros['idcliente']);
         }
 
-        // Período efectivo para los ajustes aprobados.
+        // Los ajustes se reconocen por mes comercial elegido, NO por fecha de aprobación.
         $aprobados = (clone $base)
             ->where('a.estado', 'APROBADO')
-            ->whereBetween('a.fecha_efectiva', [
-                $filtros['fecha_inicio'],
-                $filtros['fecha_fin'],
+            ->whereBetween('a.periodo_aplicacion', [
+                substr($filtros['fecha_inicio'], 0, 7),
+                substr($filtros['fecha_fin'], 0, 7),
             ]);
 
         $totales = (clone $aprobados)
@@ -246,11 +247,11 @@ class AjustesVentaController extends Controller
             ->count();
 
         $porDia = (clone $aprobados)
-            ->selectRaw('fecha_efectiva as fecha')
+            ->selectRaw("CONCAT(periodo_aplicacion, '-01') as fecha")
             ->selectRaw('COUNT(*) as cantidad')
             ->selectRaw('COALESCE(SUM(diferencia), 0) as neto')
-            ->groupBy('fecha_efectiva')
-            ->orderBy('fecha_efectiva')
+            ->groupBy('periodo_aplicacion')
+            ->orderBy('periodo_aplicacion')
             ->get();
 
         $porTipo = (clone $aprobados)
@@ -444,6 +445,7 @@ class AjustesVentaController extends Controller
                 'fecha_solicitud',
                 'fecha_aprobacion',
                 'fecha_efectiva',
+                'periodo_aplicacion',
                 'estado',
                 'estado_produccion',
                 'estado_fel',
@@ -597,6 +599,7 @@ class AjustesVentaController extends Controller
             ],
 
             'motivo' => 'required|string|max:500',
+            'periodo_aplicacion' => ['required', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
             'observaciones' => 'nullable|string',
 
             'detalles' => 'required|array|min:1|max:100',
@@ -666,6 +669,30 @@ class AjustesVentaController extends Controller
     }
 
 
+    public function devolver(Request $request, int $id, AjustesVentaService $service)
+    {
+        Gate::authorize('ajustes-ventas.aprobar');
+        // Restricción específica de este flujo: solo Frederik puede devolver.
+        abort_unless(auth()->user()?->name === 'frederik', 403, 'Solo el gerente puede devolver solicitudes.');
+        $datos = $request->validate(['motivo' => 'required|string|min:10|max:2000']);
+        return response()->json($service->devolverSolicitado($id, (int) auth()->id(), trim($datos['motivo'])));
+    }
+
+    public function corregir(Request $request, int $id, AjustesVentaService $service)
+    {
+        Gate::authorize('ajustes-ventas.registrar');
+        $datos = $request->validate([
+            'periodo_aplicacion' => ['required', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
+            'motivo' => 'required|string|max:500',
+            'observaciones' => 'nullable|string',
+            'tipo_ajuste' => ['nullable', Rule::in(['REDUCCION','AUMENTO'])],
+            'monto_ajuste' => 'nullable|numeric|gt:0|decimal:0,2|max:99999999999999',
+        ]);
+        // El servicio exige monto_ajuste en ajustes generales; los ajustes
+        // por renglón solo pueden corregir mes, motivo y observaciones.
+        return response()->json($service->corregirSolicitud($id, (int) auth()->id(), $datos));
+    }
+
     public function rechazar(
         Request $request,
         int $id,
@@ -708,6 +735,7 @@ class AjustesVentaController extends Controller
 
         return response()->json([
             'usuario_id' => $user->id,
+            'usuario_nombre' => $user->name,
             ...$capacidades,
         ]);
     }

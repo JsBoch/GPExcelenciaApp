@@ -152,6 +152,7 @@ class AjustesVentaService
                     $previo->tipo_ajuste !== $datos['tipo_ajuste'] ||
                     $previo->motivo !== $datos['motivo'] ||
                     (string) ($previo->observaciones ?? '') !== (string) ($datos['observaciones'] ?? '') ||
+                    (string) $previo->periodo_aplicacion !== (string) $datos['periodo_aplicacion'] ||
                     !$detallePrevio || $detallePrevio->tipo_cambio !== 'GENERAL' ||
                     $this->dineroACentavos($previo->diferencia, true) !== $delta) {
                     $this->error('uuid_operacion', 'Este UUID ya pertenece a una operación diferente.');
@@ -161,7 +162,7 @@ class AjustesVentaService
 
             if (DB::table('adm_ajustes_venta')
                 ->where('idcotizacion', $cotizacion->idcotizacion)
-                ->whereIn('estado', ['BORRADOR', 'SOLICITADO'])->exists()) {
+                ->whereIn('estado', ['BORRADOR', 'SOLICITADO', 'DEVUELTO'])->exists()) {
                 $this->error('idcotizacion', 'Ya existe una solicitud pendiente para esta cotización.');
             }
 
@@ -184,6 +185,7 @@ class AjustesVentaService
                 'motivo' => $datos['motivo'],
                 'observaciones' => $datos['observaciones'] ?? null,
                 'fecha_solicitud' => $now,
+                'periodo_aplicacion' => $datos['periodo_aplicacion'],
                 'estado' => 'SOLICITADO',
                 'estado_produccion' => 'NO_EVALUADO',
                 'estado_fel' => 'NO_EVALUADO',
@@ -266,6 +268,7 @@ class AjustesVentaService
                     $existente->motivo !== $datos['motivo'] ||
                     (string) ($existente->observaciones ?? '') !==
                     (string) ($datos['observaciones'] ?? '') ||
+                    (string) $existente->periodo_aplicacion !== (string) $datos['periodo_aplicacion'] ||
                     (int) ($existente->idpedidoproduccion ?? 0) !==
                     (int) ($datos['idpedidoproduccion'] ?? 0)
                 ) {
@@ -333,7 +336,7 @@ class AjustesVentaService
 
             if (DB::table('adm_ajustes_venta')
                 ->where('idcotizacion', $cotizacion->idcotizacion)
-                ->whereIn('estado', ['BORRADOR', 'SOLICITADO'])
+                ->whereIn('estado', ['BORRADOR', 'SOLICITADO', 'DEVUELTO'])
                 ->exists()
             ) {
                 $this->error('idcotizacion', 'Ya existe un ajuste pendiente para esta venta.');
@@ -485,6 +488,7 @@ class AjustesVentaService
                 'motivo' => $datos['motivo'],
                 'observaciones' => $datos['observaciones'] ?? null,
                 'fecha_solicitud' => now(),
+                'periodo_aplicacion' => $datos['periodo_aplicacion'],
                 'estado' => 'SOLICITADO',
                 'estado_produccion' => 'NO_EVALUADO',
                 'estado_fel' => 'NO_EVALUADO',
@@ -548,6 +552,9 @@ class AjustesVentaService
 
             if (!$ajuste || $ajuste->estado !== 'SOLICITADO') {
                 $this->error('idajuste', 'Este ajuste ya no está pendiente de autorización.');
+            }
+            if (!preg_match('/^\d{4}-(0[1-9]|1[0-2])$/', (string) $ajuste->periodo_aplicacion)) {
+                $this->error('periodo_aplicacion', 'El ajuste no tiene un período comercial válido.');
             }
             if ((int) $ajuste->idusuario_solicita === $idUsuario) {
                 $this->error('idajuste', 'El solicitante no puede aprobar su propio ajuste.');
@@ -677,6 +684,7 @@ class AjustesVentaService
                 'idajuste' => $idAjuste,
                 'idusuario' => $idUsuario,
                 'accion' => 'APROBAR',
+                'datos_evento' => json_encode(['periodo_aplicacion' => $ajuste->periodo_aplicacion]),
                 'estado_anterior' => 'SOLICITADO',
                 'estado_nuevo' => 'APROBADO',
                 'descripcion' => $observacion ?: 'Ajuste comercial aprobado.',
@@ -690,6 +698,110 @@ class AjustesVentaService
                 'diferencia' => $this->centavosADinero($diferencia),
                 'aviso' => 'Pendiente de evaluación operativa, FEL y CxC.',
             ];
+        }, 3);
+    }
+
+    /** Frederik devuelve una solicitud no autorizada para corrección. */
+    public function devolverSolicitado(int $idAjuste, int $idUsuario, string $motivo): array
+    {
+        return DB::transaction(function () use ($idAjuste, $idUsuario, $motivo) {
+            $ref = DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)->first();
+            if (!$ref) $this->error('idajuste', 'Ajuste no encontrado.');
+            DB::table('adm_cotizacion')->where('idcotizacion', $ref->idcotizacion)->lockForUpdate()->first();
+            $ajuste = DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)->lockForUpdate()->first();
+            if ($ajuste->estado !== 'SOLICITADO') {
+                $this->error('idajuste', 'Solo se puede devolver una solicitud pendiente.');
+            }
+            if ((int) $ajuste->idusuario_solicita === $idUsuario) {
+                $this->error('idajuste', 'No puede devolver su propia solicitud.');
+            }
+            $ahora = now();
+            DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)->update([
+                'estado' => 'DEVUELTO', 'updated_at' => $ahora,
+            ]);
+            DB::table('adm_ajustes_venta_eventos')->insert([
+                'idajuste' => $idAjuste, 'idusuario' => $idUsuario,
+                'accion' => 'DEVOLVER', 'estado_anterior' => 'SOLICITADO',
+                'estado_nuevo' => 'DEVUELTO', 'descripcion' => $motivo,
+                'fecha_evento' => $ahora,
+            ]);
+            return ['idajuste' => $idAjuste, 'estado' => 'DEVUELTO'];
+        }, 3);
+    }
+
+    /** El solicitante corrige el período y, para ajustes generales, el importe. */
+    public function corregirSolicitud(int $idAjuste, int $idUsuario, array $datos): array
+    {
+        return DB::transaction(function () use ($idAjuste, $idUsuario, $datos) {
+            $ref = DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)->first();
+            if (!$ref) $this->error('idajuste', 'Ajuste no encontrado.');
+            $cotizacion = DB::table('adm_cotizacion')->where('idcotizacion', $ref->idcotizacion)
+                ->lockForUpdate()->first();
+            if (!$cotizacion) $this->error('idajuste', 'Cotización no disponible.');
+            $ajuste = DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)
+                ->lockForUpdate()->first();
+            if ((int) $ajuste->idusuario_solicita !== $idUsuario) {
+                $this->error('idajuste', 'Solo el solicitante puede editar este ajuste.');
+            }
+            if (!in_array($ajuste->estado, ['SOLICITADO', 'DEVUELTO'], true)) {
+                $this->error('idajuste', 'Un ajuste aprobado o rechazado no se puede editar.');
+            }
+            $detalles = DB::table('adm_ajustes_venta_detalle')->where('idajuste', $idAjuste)->get();
+            $esGeneral = $detalles->count() === 1 && $detalles->first()->tipo_cambio === 'GENERAL';
+            $nuevoTipo = $datos['tipo_ajuste'] ?? $ajuste->tipo_ajuste;
+            $nuevoDelta = $this->dineroACentavos($ajuste->diferencia, true);
+            $base = $this->dineroACentavos($ajuste->monto_anterior);
+            if ($this->totalVigente((int) $cotizacion->idcotizacion, $cotizacion->total) !== $base) {
+                $this->error('idajuste', 'El valor comercial cambió; revise la solicitud antes de corregirla.');
+            }
+            if ($esGeneral) {
+                if (!in_array($nuevoTipo, ['REDUCCION', 'AUMENTO'], true)) {
+                    $this->error('tipo_ajuste', 'Tipo de ajuste inválido.');
+                }
+                if (!isset($datos['monto_ajuste'])) $this->error('monto_ajuste', 'Debe indicar el nuevo monto.');
+                $monto = $this->dineroACentavos($datos['monto_ajuste']);
+                if ($monto <= 0) $this->error('monto_ajuste', 'El monto debe ser positivo.');
+                $nuevoDelta = $nuevoTipo === 'REDUCCION' ? -$monto : $monto;
+                if ($base + $nuevoDelta < 0) $this->error('monto_ajuste', 'El total comercial no puede ser negativo.');
+                DB::table('adm_ajustes_venta_detalle')->where('iddetalleajuste', $detalles->first()->iddetalleajuste)->update([
+                    'total_nuevo' => $this->centavosADinero($base + $nuevoDelta),
+                    'diferencia' => $this->centavosADinero($nuevoDelta),
+                    'datos_nuevos' => json_encode(['modalidad' => 'GENERAL', 'delta' => $this->centavosADinero($nuevoDelta)]),
+                    'updated_at' => now(),
+                ]);
+            } elseif ($nuevoTipo !== $ajuste->tipo_ajuste) {
+                $this->error('tipo_ajuste', 'Para ajustes por renglón solo puede corregir mes y motivo.');
+            }
+            $ahora = now();
+            $estadoAnterior = $ajuste->estado;
+            DB::table('adm_ajustes_venta')->where('idajuste', $idAjuste)->update([
+                'tipo_ajuste' => $nuevoTipo,
+                'motivo' => $datos['motivo'],
+                'observaciones' => $datos['observaciones'] ?? null,
+                'periodo_aplicacion' => $datos['periodo_aplicacion'],
+                'monto_nuevo' => $this->centavosADinero($base + $nuevoDelta),
+                'diferencia' => $this->centavosADinero($nuevoDelta),
+                'estado' => 'SOLICITADO',
+                'updated_at' => $ahora,
+            ]);
+            DB::table('adm_ajustes_venta_eventos')->insert([
+                'idajuste' => $idAjuste, 'idusuario' => $idUsuario,
+                'accion' => $estadoAnterior === 'DEVUELTO' ? 'CORREGIR_Y_REENVIAR' : 'EDITAR',
+                'estado_anterior' => $estadoAnterior, 'estado_nuevo' => 'SOLICITADO',
+                'descripcion' => 'Solicitud comercial corregida.',
+                'datos_evento' => json_encode([
+                    'periodo_anterior' => $ajuste->periodo_aplicacion,
+                    'periodo_nuevo' => $datos['periodo_aplicacion'],
+                    'diferencia_anterior' => $ajuste->diferencia,
+                    'diferencia_nueva' => $this->centavosADinero($nuevoDelta),
+                    'motivo_anterior' => $ajuste->motivo,
+                    'motivo_nuevo' => $datos['motivo'],
+                    'tipo_anterior' => $ajuste->tipo_ajuste,
+                    'tipo_nuevo' => $nuevoTipo,
+                ], JSON_UNESCAPED_UNICODE),
+                'fecha_evento' => $ahora,
+            ]);
+            return ['idajuste' => $idAjuste, 'estado' => 'SOLICITADO'];
         }, 3);
     }
 

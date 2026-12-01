@@ -781,6 +781,11 @@ Route::middleware('auth:sanctum')->group(function () {
         [AjustesVentaController::class, 'store']
     );
 
+    Route::put('/ajustes-ventas/{id}/corregir', [AjustesVentaController::class, 'corregir'])
+    ->whereNumber('id');
+Route::post('/ajustes-ventas/{id}/devolver', [AjustesVentaController::class, 'devolver'])
+    ->whereNumber('id');
+
 
 Route::get(
     '/ajustes-ventas/buscar-numero/{numero}',
