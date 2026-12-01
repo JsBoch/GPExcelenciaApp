@@ -18,6 +18,7 @@ class AjusteVentaGeneralController extends Controller
             'tipo_ajuste' => ['required', Rule::in(['REDUCCION', 'AUMENTO'])],
             'motivo' => ['required', 'string', 'max:500'],
             'observaciones' => ['nullable', 'string'],
+            'periodo_aplicacion' => ['required', 'regex:/^\d{4}-(0[1-9]|1[0-2])$/'],
             'monto_ajuste' => ['required', 'numeric', 'gt:0', 'decimal:0,2', 'max:99999999999999'],
         ]);
         $resultado = $service->registrarGeneral($datos, (int) auth()->id());

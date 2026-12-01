@@ -40,6 +40,8 @@ export default function ReportePrefacturacion() {
         };
     });
 
+    const [agrupado, setAgrupado] = useState(false);
+
     const [
         data,
         setData,
@@ -342,6 +344,16 @@ export default function ReportePrefacturacion() {
                                 </div>
 
 
+                                {/* MODALIDAD DEL REPORTE */}
+                                <div className="gp-prefact-field gp-prefact-field-wide">
+                                    <label>Presentación</label>
+                                    <select value={agrupado ? 'VENDEDOR' : 'DETALLE'}
+                                        onChange={e => setAgrupado(e.target.value === 'VENDEDOR')}>
+                                        <option value="DETALLE">Detalle de cotizaciones</option>
+                                        <option value="VENDEDOR">Resumen agrupado por vendedor (comisiones)</option>
+                                    </select>
+                                </div>
+
                                 {/* VENDEDOR */}
 
                                 <div className="gp-prefact-field gp-prefact-field-wide">
@@ -444,6 +456,7 @@ export default function ReportePrefacturacion() {
                         data={
                             data
                         }
+                        agrupado={agrupado}
                         onClose={() =>
                             setShow(
                                 false,

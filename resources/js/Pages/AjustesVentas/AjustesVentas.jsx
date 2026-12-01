@@ -28,7 +28,7 @@ ajustesApi.interceptors.request.use((config) => {
   if (token) config.headers.set('Authorization', `Bearer ${token}`);
   return config;
 });
-const ESTADOS = ['TODOS', 'SOLICITADO', 'APROBADO', 'RECHAZADO'];
+const ESTADOS = ['TODOS', 'SOLICITADO', 'DEVUELTO', 'APROBADO', 'RECHAZADO'];
 const COLORS = { blue: '#0B477A', green: '#2EAF3E', yellow: '#F5BC19' };
 
 const hoy = () => {
@@ -54,7 +54,7 @@ const errorApi = (e) => {
   return data?.message || 'No fue posible completar la operación.';
 };
 const chipEstado = (estado) => {
-  const color = { APROBADO: 'success', RECHAZADO: 'error', SOLICITADO: 'warning' }[estado] || 'default';
+  const color = { APROBADO: 'success', RECHAZADO: 'error', SOLICITADO: 'warning', DEVUELTO: 'info' }[estado] || 'default';
   return <Chip label={estado || '—'} size="small" color={color} variant="outlined" />;
 };
 const compararDecimal = (a, b) => Math.round(Number(a) * 100) - Math.round(Number(b) * 100);
@@ -109,6 +109,7 @@ export default function AjustesVentas() {
   const [tipo, setTipo] = useState('REDUCCION');
   const [modalidad, setModalidad] = useState('GENERAL');
   const [montoGeneral, setMontoGeneral] = useState('');
+  const [periodoAplicacion, setPeriodoAplicacion] = useState(hoy().slice(0, 7));
   const [motivo, setMotivo] = useState('');
   const [observaciones, setObservaciones] = useState('');
   const [pedidoId, setPedidoId] = useState('');
@@ -128,6 +129,39 @@ export default function AjustesVentas() {
   const [resolviendo, setResolviendo] = useState(false);
   const [accion, setAccion] = useState(null); // { tipo: 'aprobar'|'rechazar', id }
   const [comentario, setComentario] = useState('');
+  const [edicion, setEdicion] = useState(null);
+  const [guardandoEdicion, setGuardandoEdicion] = useState(false);
+  const editarAjuste = (ajuste, lineas) => {
+    const general = lineas.length === 1 && lineas[0].tipo_cambio === 'GENERAL';
+    setEdicion({
+      idajuste: ajuste.idajuste,
+      esGeneral: general,
+      tipo_ajuste: ajuste.tipo_ajuste,
+      periodo_aplicacion: ajuste.periodo_aplicacion || hoy().slice(0,7),
+      motivo: ajuste.motivo || '',
+      observaciones: ajuste.observaciones || '',
+      monto_ajuste: general ? String(Math.abs(Number(ajuste.diferencia || 0))) : '',
+    });
+    setDetalle(null);
+  };
+  const guardarEdicion = async () => {
+    if (!edicion) return;
+    setGuardandoEdicion(true);
+    try {
+      await ajustesApi.put(`${API}/${edicion.idajuste}/corregir`, {
+        periodo_aplicacion: edicion.periodo_aplicacion,
+        tipo_ajuste: edicion.tipo_ajuste,
+        motivo: edicion.motivo.trim(),
+        observaciones: edicion.observaciones.trim() || null,
+        ...(edicion.esGeneral ? { monto_ajuste: Number(edicion.monto_ajuste).toFixed(2) } : {}),
+      });
+      notify('Solicitud corregida y disponible para autorización.');
+      setEdicion(null);
+      await cargarLista(page);
+    } catch (e) { notify(errorApi(e), 'error'); }
+    finally { setGuardandoEdicion(false); }
+  };
+
 
   const cargarLista = useCallback(async (numero = 1) => {
     setLoadingLista(true);
@@ -210,6 +244,7 @@ export default function AjustesVentas() {
     if (!puede('registrar')) return notify('No tienes permiso para registrar ajustes.', 'error');
     if (!contexto) return;
     if (modalidad === 'RENGLONES' && seleccionados.length === 0) return notify('Selecciona al menos un renglón para modificar.', 'warning');
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodoAplicacion)) return notify('Selecciona el mes de aplicación.', 'warning');
     if (!motivo.trim()) return notify('Indica el motivo del ajuste.', 'warning');
     if (modalidad === 'GENERAL' && (!/^\d+(\.\d{1,2})?$/.test(montoGeneral.trim()) || Number(montoGeneral) <= 0)) {
       return notify('Ingresa un importe general positivo, con máximo dos decimales.', 'warning');
@@ -241,6 +276,7 @@ export default function AjustesVentas() {
         idcotizacion: contexto.cotizacion.idcotizacion,
         tipo_ajuste: tipo,
         motivo: motivo.trim(),
+        periodo_aplicacion: periodoAplicacion,
         observaciones: observaciones.trim() || null,
         idpedidoproduccion: pedidoId ? Number(pedidoId) : null,
         detalles: seleccionados.map(l => ({
@@ -256,6 +292,7 @@ export default function AjustesVentas() {
         idcotizacion: contexto.cotizacion.idcotizacion,
         tipo_ajuste: tipo,
         motivo: motivo.trim(),
+        periodo_aplicacion: periodoAplicacion,
         observaciones: observaciones.trim() || null,
         monto_ajuste: Number(montoGeneral).toFixed(2),
       } : body;
@@ -326,7 +363,7 @@ export default function AjustesVentas() {
   const resolver = async () => {
     if (!accion) return;
     if (!puede('aprobar')) return notify('No tienes permiso para autorizar ajustes.', 'error');
-    if (accion.tipo === 'rechazar' && comentario.trim().length < 10) {
+    if ((accion.tipo === 'rechazar' || accion.tipo === 'devolver') && comentario.trim().length < 10) {
       notify('El motivo de rechazo requiere al menos 10 caracteres.', 'warning');
       return;
     }
@@ -388,7 +425,7 @@ export default function AjustesVentas() {
                 <Table size="small" sx={{ minWidth: 850 }}>
                   <TableHead sx={{ bgcolor: '#EDF3F8' }}>
                     <TableRow>
-                      {['Ajuste', 'Cotización / cliente', 'Tipo', 'Solicitante', 'Fecha', 'Diferencia', 'Estado', 'Acciones'].map(x =>
+                      {['Ajuste', 'Cotización / cliente', 'Tipo', 'Solicitante', 'Fecha', 'Mes aplicación', 'Diferencia', 'Estado', 'Acciones'].map(x =>
                         <TableCell key={x} sx={{ fontWeight: 700 }}>{x}</TableCell>)}
                     </TableRow>
                   </TableHead>
@@ -401,6 +438,7 @@ export default function AjustesVentas() {
                         <TableCell>{a.tipo_ajuste}</TableCell>
                         <TableCell>{a.solicitante || '—'}</TableCell>
                         <TableCell>{fecha(a.fecha_solicitud)}</TableCell>
+                         <TableCell>{a.periodo_aplicacion || '—'}</TableCell>
                         <TableCell sx={{ fontWeight: 700, color: Number(a.diferencia) < 0 ? 'error.main' : 'success.main' }}>{dinero(a.diferencia)}</TableCell>
                         <TableCell>{chipEstado(a.estado)}</TableCell>
                         <TableCell>
@@ -419,7 +457,7 @@ export default function AjustesVentas() {
                         </TableCell>
                       </TableRow>
                     ))}
-                    {!lista.length && <TableRow><TableCell colSpan={8} align="center">No hay ajustes para los filtros seleccionados.</TableCell></TableRow>}
+                    {!lista.length && <TableRow><TableCell colSpan={9} align="center">No hay ajustes para los filtros seleccionados.</TableCell></TableRow>}
                   </TableBody>
                 </Table>
               </TableContainer>
@@ -449,6 +487,17 @@ export default function AjustesVentas() {
                 <Typography color="text.secondary" variant="body2" mb={2}>
                   Total actual de la cotización: {dinero(contexto.cotizacion.total)} · Total general de referencia: {dinero(contexto.cotizacion.total_general)} · Ajustes anteriores: {contexto.ajustes?.length || 0}
                 </Typography>
+                <TextField
+                  label="Mes de aplicación comercial"
+                  type="month"
+                  required
+                  size="small"
+                  value={periodoAplicacion}
+                  onChange={e => { setPeriodoAplicacion(e.target.value); uuidRef.current = null; }}
+                  InputLabelProps={{ shrink: true }}
+                  helperText="Selecciona el mes al que afectará el ajuste, aunque se registre o apruebe después."
+                  sx={{ mb: 2, width: { xs: '100%', sm: 310 } }}
+                />
                 <FormControl fullWidth size="small" sx={{ mb: 2 }}>
                   <InputLabel>Modalidad de ajuste</InputLabel>
                   <Select label="Modalidad de ajuste" value={modalidad} onChange={e => { setModalidad(e.target.value); uuidRef.current = null; }}>
@@ -563,8 +612,8 @@ export default function AjustesVentas() {
               <ResumenCard titulo="Ajustes negativos" valor={dinero(resumen.indicadores.ajustes_negativos)} color="#C0392B" />
               <Box sx={{ gridColumn: '1 / -1' }}><ResumenCard titulo="Ajuste neto del período" valor={dinero(resumen.indicadores.ajuste_neto)} /></Box>
             </Box>
-            <Typography variant="subtitle1" fontWeight={700} mt={3}>Movimiento por día</Typography>
-            <TableContainer><Table size="small"><TableHead><TableRow><TableCell>Fecha efectiva</TableCell><TableCell>Cantidad</TableCell><TableCell align="right">Ajuste neto</TableCell></TableRow></TableHead>
+            <Typography variant="subtitle1" fontWeight={700} mt={3}>Movimientos por mes</Typography>
+            <TableContainer><Table size="small"><TableHead><TableRow><TableCell>Mes comercial</TableCell><TableCell>Cantidad</TableCell><TableCell align="right">Ajuste neto</TableCell></TableRow></TableHead>
               <TableBody>{(resumen.por_dia || []).map(x => <TableRow key={x.fecha}><TableCell>{fecha(x.fecha)}</TableCell><TableCell>{x.cantidad}</TableCell><TableCell align="right">{dinero(x.neto)}</TableCell></TableRow>)}
                 {!resumen.por_dia?.length && <TableRow><TableCell colSpan={3}>Sin ajustes aprobados en el período.</TableCell></TableRow>}</TableBody>
             </Table></TableContainer>
@@ -582,6 +631,7 @@ export default function AjustesVentas() {
             </Stack>
             <Typography>{detalle.ajuste.cliente}</Typography>
             <Typography variant="body2"><b>Motivo:</b> {detalle.ajuste.motivo}</Typography>
+            <Typography variant="body2"><b>Mes de aplicación:</b> {detalle.ajuste.periodo_aplicacion || '—'}</Typography>
             <Typography variant="body2"><b>Solicitante:</b> {detalle.ajuste.solicitante} · <b>Aprobador:</b> {detalle.ajuste.aprobador || 'Pendiente'}</Typography>
             <Typography fontWeight={700}>Diferencia: {dinero(detalle.ajuste.diferencia)}</Typography>
             <Divider />
@@ -605,6 +655,18 @@ export default function AjustesVentas() {
               Imprimir ajuste
             </Button>
           )}
+          {puede('registrar') && ['SOLICITADO','DEVUELTO'].includes(detalle?.ajuste?.estado) &&
+            Number(detalle.ajuste.idusuario_solicita) === Number(permisos?.usuario_id) && (
+            <Button onClick={() => editarAjuste(detalle.ajuste, detalle.detalles || [])}>
+              Corregir solicitud
+            </Button>
+          )}
+          {puede('aprobar') && permisos?.usuario_nombre === 'frederik' && detalle?.ajuste?.estado === 'SOLICITADO' &&
+            Number(detalle.ajuste.idusuario_solicita) !== Number(permisos?.usuario_id) && (
+            <Button color="warning" onClick={() => {setAccion({ tipo:'devolver', id:detalle.ajuste.idajuste });setDetalle(null);setComentario('');}}>
+              Devolver para corregir
+            </Button>
+          )}
           {puede('aprobar') && detalle?.ajuste?.estado === 'SOLICITADO' && Number(detalle.ajuste.idusuario_solicita) !== Number(permisos?.usuario_id) && <>
             <Button color="error" startIcon={<XCircle size={16}/>} onClick={() => { setAccion({ tipo: 'rechazar', id: detalle.ajuste.idajuste }); setDetalle(null); setComentario(''); }}>Rechazar</Button>
             <Button color="success" startIcon={<CheckCircle2 size={16}/>} onClick={() => { setAccion({ tipo: 'aprobar', id: detalle.ajuste.idajuste }); setDetalle(null); setComentario(''); }}>Aprobar</Button>
@@ -614,10 +676,10 @@ export default function AjustesVentas() {
       </Dialog>
 
       <Dialog open={Boolean(accion)} onClose={() => !resolviendo && setAccion(null)} maxWidth="sm" fullWidth>
-        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}><ShieldCheck size={20} /> {accion?.tipo === 'aprobar' ? 'Autorizar ajuste' : 'Rechazar ajuste'} #{accion?.id}</DialogTitle>
+        <DialogTitle sx={{ display: 'flex', alignItems: 'center', gap: 1 }}><ShieldCheck size={20} /> {accion?.tipo === 'aprobar' ? 'Autorizar ajuste' : accion?.tipo === 'devolver' ? 'Devolver solicitud' : 'Rechazar ajuste'} #{accion?.id}</DialogTitle>
         <DialogContent>
           <Alert severity="warning" sx={{ mb: 2 }}>Esta operación registra una decisión comercial. No modifica FEL ni CxC.</Alert>
-          <TextField fullWidth multiline minRows={3} label={accion?.tipo === 'rechazar' ? 'Motivo del rechazo (obligatorio)' : 'Observación (opcional)'}
+          <TextField fullWidth multiline minRows={3} label={accion?.tipo === 'aprobar' ? 'Observación (opcional)' : 'Motivo (obligatorio)'}
             value={comentario} onChange={e => setComentario(e.target.value)} inputProps={{ maxLength: 2000 }} />
         </DialogContent>
         <DialogActions>
@@ -625,6 +687,38 @@ export default function AjustesVentas() {
           <Button variant="contained" color={accion?.tipo === 'aprobar' ? 'success' : 'error'} onClick={resolver} disabled={resolviendo}>
             {resolviendo ? 'Procesando...' : 'Confirmar'}
           </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={Boolean(edicion)} onClose={() => !guardandoEdicion && setEdicion(null)} maxWidth="sm" fullWidth>
+        <DialogTitle>Corregir solicitud #{edicion?.idajuste}</DialogTitle>
+        <DialogContent dividers>
+          <Stack spacing={2} sx={{ pt:1 }}>
+            <Alert severity="info">Los ajustes aprobados no pueden editarse directamente. La corrección de una solicitud pendiente queda auditada.</Alert>
+            <TextField label="Mes de aplicación comercial" type="month" size="small"
+              value={edicion?.periodo_aplicacion || ''}
+              InputLabelProps={{shrink:true}}
+              onChange={e=>setEdicion(x=>({...x, periodo_aplicacion:e.target.value}))}/>
+            {edicion?.esGeneral && <>
+              <FormControl size="small"><InputLabel>Tipo</InputLabel>
+                <Select label="Tipo" value={edicion?.tipo_ajuste || 'REDUCCION'}
+                  onChange={e=>setEdicion(x=>({...x,tipo_ajuste:e.target.value}))}>
+                  <MenuItem value="REDUCCION">Reducción</MenuItem><MenuItem value="AUMENTO">Aumento</MenuItem>
+                </Select>
+              </FormControl>
+              <TextField label="Monto del ajuste (Q)" size="small" value={edicion?.monto_ajuste || ''}
+                onChange={e=>setEdicion(x=>({...x,monto_ajuste:e.target.value}))}/>
+            </>}
+            {!edicion?.esGeneral && <Alert severity="warning">Los ajustes por renglones permiten corregir mes y motivo; no cambian sus importes en esta pantalla.</Alert>}
+            <TextField label="Motivo" value={edicion?.motivo || ''} size="small"
+              onChange={e=>setEdicion(x=>({...x,motivo:e.target.value}))}/>
+            <TextField label="Observaciones" multiline minRows={2} value={edicion?.observaciones || ''}
+              onChange={e=>setEdicion(x=>({...x,observaciones:e.target.value}))}/>
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={guardandoEdicion} onClick={()=>setEdicion(null)}>Cancelar</Button>
+          <Button disabled={guardandoEdicion} onClick={guardarEdicion} variant="contained">Guardar y enviar</Button>
         </DialogActions>
       </Dialog>
 

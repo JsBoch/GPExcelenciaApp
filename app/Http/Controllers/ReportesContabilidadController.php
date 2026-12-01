@@ -690,43 +690,55 @@ class ReportesContabilidadController extends Controller
         return $pdf->download($filename);
     }
 
+    /**
+     * Reporte de pre-facturación: ventas del rango y movimientos aprobados
+     * con mes de aplicación dentro del rango. Los ajustes se consultan
+     * independientemente de la fecha original de la cotización.
+     *
+     * IMPORTANTE: el total ajustado es una conciliación provisional:
+     * las cotizaciones editadas antes del ajuste requieren validar
+     * su base histórica para evitar contabilizar dos veces la reducción.
+     */
     public function cotizacionesPrefacturacionData(Request $request)
     {
         $request->validate([
-            'desde'       => 'required|date',
-            'hasta'       => 'required|date|after_or_equal:desde',
+            'desde' => 'required|date',
+            'hasta' => 'required|date|after_or_equal:desde',
             'vendedor_id' => 'nullable|integer|exists:adm_empleados,id_empleado',
         ]);
 
         $desde = $request->date('desde')->toDateString();
         $hasta = $request->date('hasta')->toDateString();
-        $vendedorId = $request->integer('vendedor_id');
+        $vendedorId = $request->filled('vendedor_id')
+            ? $request->integer('vendedor_id') : null;
 
+        // Se conserva la consulta base actual del reporte.
         $rows = DB::table('adm_cotizacion as ac')
             ->join('clientes as c', 'ac.idcliente', '=', 'c.idcliente')
             ->join('adm_tipo_pago as atp', 'ac.idtipopago', '=', 'atp.idtipopago')
             ->leftJoin('adm_empleados as ae', 'ac.idusuario', '=', 'ae.iduser')
             ->selectRaw("
-            ac.idcotizacion,
-            CONCAT('CT', ac.nocotizacion) as nocotizacion,
-            ac.nofactura,
-            DATE(ac.fecha_prefacturacion) as fecha_prefacturacion,
-            ac.total as total,
-            atp.tipo as tipo_pago,
-            c.nombre as cliente,
-            ae.nombre as vendedor,
-            CASE
-                WHEN ac.estado = 1 THEN 'REGISTRO'
-                WHEN ac.estado = 2 THEN 'COSTEO'
-                WHEN ac.estado = 3 THEN 'COSTEADA'
-                WHEN ac.estado = 4 THEN 'PRE-FACTURACION'
-                WHEN ac.estado = 5 THEN 'PARA FACTURAR'
-                WHEN ac.estado = 6 THEN 'FACTURADA'
-                WHEN ac.estado = 7 THEN 'ANULADA'
-                WHEN ac.estado = 8 THEN 'RECHAZADA'
-                ELSE 'NO APLICA'
-            END as estado
-        ")
+                ac.idcotizacion,
+                CONCAT('CT', ac.nocotizacion) as nocotizacion,
+                ac.nofactura,
+                DATE(ac.fecha_prefacturacion) as fecha_prefacturacion,
+                ac.total as total,
+                atp.tipo as tipo_pago,
+                c.nombre as cliente,
+                ae.nombre as vendedor,
+                ae.id_empleado as vendedor_id,
+                CASE
+                    WHEN ac.estado = 1 THEN 'REGISTRO'
+                    WHEN ac.estado = 2 THEN 'COSTEO'
+                    WHEN ac.estado = 3 THEN 'COSTEADA'
+                    WHEN ac.estado = 4 THEN 'PRE-FACTURACION'
+                    WHEN ac.estado = 5 THEN 'PARA FACTURAR'
+                    WHEN ac.estado = 6 THEN 'FACTURADA'
+                    WHEN ac.estado = 7 THEN 'ANULADA'
+                    WHEN ac.estado = 8 THEN 'RECHAZADA'
+                    ELSE 'NO APLICA'
+                END as estado
+            ")
             ->whereBetween(DB::raw('DATE(ac.fecha_prefacturacion)'), [$desde, $hasta])
             ->where('ac.estado', '>', 0)
             ->when($vendedorId, fn($q) => $q->where('ae.id_empleado', $vendedorId))
@@ -734,22 +746,115 @@ class ReportesContabilidadController extends Controller
             ->orderBy('nocotizacion')
             ->get();
 
+        // No unir a los renglones del reporte: un ajuste puede referirse
+        // a una cotización de un mes anterior y no debe quedar excluido.
+        $ajustes = DB::table('adm_ajustes_venta as a')
+            ->join('adm_cotizacion as ac', 'ac.idcotizacion', '=', 'a.idcotizacion')
+            ->leftJoin('adm_empleados as ae', 'ae.iduser', '=', 'ac.idusuario')
+            ->leftJoin('clientes as c', 'c.idcliente', '=', 'a.idcliente')
+            ->where('a.estado', 'APROBADO')
+            ->whereBetween('a.periodo_aplicacion', [substr($desde, 0, 7), substr($hasta, 0, 7)])
+            ->when($vendedorId, fn($q) => $q->where('ae.id_empleado', $vendedorId))
+            ->select([
+                'a.idajuste', 'a.idcotizacion', 'a.tipo_ajuste',
+                'a.motivo', 'a.fecha_efectiva', 'a.periodo_aplicacion', 'a.fecha_aprobacion',
+                'a.diferencia', 'ae.id_empleado as vendedor_id',
+                'ae.nombre as vendedor', 'c.nombre as cliente',
+                DB::raw("CONCAT('CT', ac.nocotizacion) as nocotizacion"),
+            ])
+            ->orderBy('a.periodo_aplicacion')
+            ->orderBy('a.idajuste')
+            ->get();
+
+        // Los SUM se hacen en la BD con DECIMAL, evitando errores de precisión.
+        $totalesAjustes = DB::table('adm_ajustes_venta as a')
+            ->join('adm_cotizacion as ac', 'ac.idcotizacion', '=', 'a.idcotizacion')
+            ->leftJoin('adm_empleados as ae', 'ae.iduser', '=', 'ac.idusuario')
+            ->where('a.estado', 'APROBADO')
+            ->whereBetween('a.periodo_aplicacion', [substr($desde, 0, 7), substr($hasta, 0, 7)])
+            ->when($vendedorId, fn($q) => $q->where('ae.id_empleado', $vendedorId))
+            ->selectRaw('COALESCE(SUM(CASE WHEN a.diferencia > 0 THEN a.diferencia ELSE 0 END), 0) AS positivos')
+            ->selectRaw('COALESCE(SUM(CASE WHEN a.diferencia < 0 THEN a.diferencia ELSE 0 END), 0) AS negativos')
+            ->selectRaw('COALESCE(SUM(a.diferencia), 0) AS neto')
+            ->first();
+
+        $totalVentas = $rows->sum('total');
+        $neto = (float) $totalesAjustes->neto;
         $vendedorNombre = $vendedorId
-            ? optional(DB::table('adm_empleados')->where('id_empleado', $vendedorId)->first())->nombre
+            ? DB::table('adm_empleados')->where('id_empleado', $vendedorId)->value('nombre')
             : 'Todos';
+
+        // Resumen por vendedor: incluir ajustes de meses anteriores incluso sin
+        // cotizaciones nuevas del vendedor en el período elegido.
+        $porVendedor = [];
+        foreach ($rows as $r) {
+            $clave = $r->vendedor_id !== null ? 'v' . $r->vendedor_id : 'sin_vendedor';
+            if (!isset($porVendedor[$clave])) {
+                $porVendedor[$clave] = [
+                    'vendedor_id' => $r->vendedor_id,
+                    'vendedor' => $r->vendedor ?: 'Sin vendedor asignado',
+                    'cantidad_ventas' => 0,
+                    'ventas' => 0.0, 'positivos' => 0.0, 'negativos' => 0.0,
+                    'neto' => 0.0, 'total_provisional' => 0.0,
+                ];
+            }
+            $porVendedor[$clave]['cantidad_ventas']++;
+            $porVendedor[$clave]['ventas'] += (float) $r->total;
+        }
+        foreach ($ajustes as $a) {
+            $clave = $a->vendedor_id !== null ? 'v' . $a->vendedor_id : 'sin_vendedor';
+            if (!isset($porVendedor[$clave])) {
+                $porVendedor[$clave] = [
+                    'vendedor_id' => $a->vendedor_id,
+                    'vendedor' => $a->vendedor ?: 'Sin vendedor asignado',
+                    'cantidad_ventas' => 0,
+                    'ventas' => 0.0, 'positivos' => 0.0, 'negativos' => 0.0,
+                    'neto' => 0.0, 'total_provisional' => 0.0,
+                ];
+            }
+            $diferencia = (float) $a->diferencia;
+            if ($diferencia > 0) $porVendedor[$clave]['positivos'] += $diferencia;
+            if ($diferencia < 0) $porVendedor[$clave]['negativos'] += $diferencia;
+        }
+        foreach ($porVendedor as &$resumenVendedor) {
+            $resumenVendedor['ventas'] = round($resumenVendedor['ventas'], 2);
+            $resumenVendedor['positivos'] = round($resumenVendedor['positivos'], 2);
+            $resumenVendedor['negativos'] = round($resumenVendedor['negativos'], 2);
+            $resumenVendedor['neto'] = round(
+                $resumenVendedor['positivos'] + $resumenVendedor['negativos'], 2
+            );
+            $resumenVendedor['total_provisional'] = round(
+                $resumenVendedor['ventas'] + $resumenVendedor['neto'], 2
+            );
+        }
+        unset($resumenVendedor);
+        $porVendedor = array_values($porVendedor);
+        usort($porVendedor, fn($a, $b) => strcmp($a['vendedor'], $b['vendedor']));
 
         return response()->json([
             'encabezado' => [
-                'titulo'   => 'REPORTE DE COTIZACIONES (PREFACTURACIÓN)',
-                'rango'    => sprintf('%s a %s', $desde, $hasta),
-                'vendedor' => $vendedorNombre,
+                'titulo' => 'REPORTE DE COTIZACIONES (PREFACTURACIÓN)',
+                'rango' => sprintf('%s a %s', $desde, $hasta),
+                'vendedor' => $vendedorNombre ?: 'Todos',
                 'generado' => now()->format('Y-m-d H:i'),
             ],
             'rows' => $rows,
+            'ajustes' => $ajustes,
+            'por_vendedor' => $porVendedor,
             'totales' => [
-                'total_general' => $rows->sum('total'),
-                'conteo'        => $rows->count(),
+                // Compatibilidad con el componente actual.
+                'total_general' => $totalVentas,
+                'conteo' => $rows->count(),
+                'ajustes_positivos' => $totalesAjustes->positivos,
+                'ajustes_negativos' => $totalesAjustes->negativos,
+                'ajustes_netos' => $totalesAjustes->neto,
+                'total_ajustado_provisional' => round($totalVentas + $neto, 2),
             ],
+            'criterio_ajustes' => 'Mes de aplicación comercial seleccionado al registrar.',
+            'nota_periodo' => 'Los ajustes se agrupan por mes completo; para un reporte mensual seleccione desde el día 1 hasta el último día del mismo mes.',
+            'advertencia_comisiones' =>
+                'Total ajustado provisional: las cotizaciones cuyo total ya fue modificado ' .
+                'deben conciliarse con su base histórica antes de liquidar comisiones.',
         ]);
     }
 
