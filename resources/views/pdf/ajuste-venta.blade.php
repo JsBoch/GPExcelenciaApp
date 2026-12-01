@@ -56,6 +56,7 @@
         <tr>
             <td><span class="label">Cotización:</span> CT{{ $ajuste->nocotizacion }}</td>
             <td><span class="label">Fecha efectiva:</span> {{ \Carbon\Carbon::parse($ajuste->fecha_efectiva)->format('d/m/Y') }}</td>
+            <td><span class="label">Mes comercial:</span> {{ $ajuste->periodo_aplicacion ?? 'Sin definir' }}</td>
         </tr>
         <tr>
             <td><span class="label">Cliente:</span> {{ $ajuste->cliente ?: 'No especificado' }}</td>
