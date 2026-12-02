@@ -32,7 +32,7 @@
     "src": "node_modules/@fortawesome/fontawesome-free/webfonts/fa-v4compatibility.woff2"
   },
   "node_modules/canvg/lib/index.es.js": {
-    "file": "assets/index.es-oChYhTxS.js",
+    "file": "assets/index.es-B4PBHl2P.js",
     "name": "index.es",
     "src": "node_modules/canvg/lib/index.es.js",
     "isDynamicEntry": true,
@@ -58,7 +58,7 @@
     "isEntry": true
   },
   "resources/js/app.jsx": {
-    "file": "assets/app-B2VdoU3d.js",
+    "file": "assets/app-Bk7Ybz0m.js",
     "name": "app",
     "src": "resources/js/app.jsx",
     "isEntry": true,
@@ -68,7 +68,7 @@
       "node_modules/canvg/lib/index.es.js"
     ],
     "css": [
-      "assets/app-BDZ5tB1w.css"
+      "assets/app-CsoyeGoV.css"
     ],
     "assets": [
       "assets/marca_de_agua-HcIyKq0T.jpg",
