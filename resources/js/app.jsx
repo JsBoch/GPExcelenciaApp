@@ -1,7 +1,13 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import {
+    BrowserRouter,
+    Routes,
+    Route,
+    Navigate,
+    useOutletContext,
+} from "react-router-dom";
 
 /* =========================================================
    COMPONENTES PRINCIPALES
@@ -109,6 +115,8 @@ import ResumenFactuasPagadas from "./components/reportes/contabilidad/ResumenFac
 
 import ResumenVentasPorVendedor from "./components/reportes/contabilidad/ReporteVentasPorCliente";
 
+import DashboardGerencialVentas from "./components/reportes/contabilidad/DashboardGerencialVentas";
+
 import FacturasAnuladas from "./components/reportes/contabilidad/ReporteFacturasAnuladas.jsx";
 
 import ReporteNotasAjuste from "./components/reportes/contabilidad/ReporteNotasAjuste.jsx";
@@ -141,6 +149,21 @@ import LogisticaVentasPilotos from "./components/logistica-ventas/LogisticaVenta
 import LogisticaVentasVehiculos from "./components/logistica-ventas/LogisticaVentasVehiculos";
 
 import AjustesVentas from "./Pages/AjustesVentas/AjustesVentas";
+
+function DashboardGerencialRoute() {
+    const { authorizedOptions } = useOutletContext();
+
+    const autorizado = authorizedOptions?.some(
+        (option) =>
+            option.to === "/reportes/contabilidad/dashboard-gerencial-ventas",
+    );
+
+    if (!autorizado) {
+        return <Navigate to="/home" replace />;
+    }
+
+    return <DashboardGerencialVentas />;
+}
 
 /* =========================================================
    APLICACIÓN
@@ -455,6 +478,11 @@ function App() {
                     <Route
                         path="/reportes/contabilidad/ventas-vendedor"
                         element={<ResumenVentasPorVendedor />}
+                    />
+
+                    <Route
+                        path="/reportes/contabilidad/dashboard-gerencial-ventas"
+                        element={<DashboardGerencialRoute />}
                     />
 
                     <Route

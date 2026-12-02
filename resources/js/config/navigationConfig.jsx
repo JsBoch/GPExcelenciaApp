@@ -342,6 +342,14 @@ export const OPTION_CONFIG = {
         icon: <FiBarChart2 />,
     },
 
+    "Dashboard Gerencial de Ventas": {
+    section: "Administración",
+    group: "Contabilidad",
+    to: "/reportes/contabilidad/dashboard-gerencial-ventas",
+    text: "Dashboard gerencial de ventas",
+    icon: <FiBarChart2 />,
+},
+
     "Anuladas Reportes-Contabilidad": {
         section: "Administración",
         group: "Contabilidad",
@@ -391,6 +399,7 @@ export const MENU_ORDER = [
 ];
 
 export const PREFERRED_QUICK_ACTIONS = [
+    "/reportes/contabilidad/dashboard-gerencial-ventas",
     "/cotizaciones/crear",
     "/clientes/crear",
     "/cotizaciones/lista",

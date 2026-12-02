@@ -32,6 +32,7 @@ use App\Http\Controllers\LogisticaVentasController;
 use App\Http\Controllers\AjustesVentaController;
 use App\Http\Controllers\ImpresionAjusteVentaController;
 use App\Http\Controllers\AjusteVentaGeneralController;
+use App\Http\Controllers\DashboardGerencialVentasController;
 
 
 //
@@ -496,6 +497,12 @@ Route::middleware('auth:sanctum')->group(function () {
     Route::get('/reportes-contabilidad/cotizacionesventas', [ReportesContabilidadController::class, 'VentasPorVendedor']);
     Route::get('/reportes-contabilidad/export/excelventas', [ReportesContabilidadController::class, 'exportVentasVendedorExcel']);
     Route::get('/reportes-contabilidad/export/pdfventas', [ReportesContabilidadController::class, 'exportVentasVendedorPdf']);
+
+    // DASHBOARD GERENCIAL DE VENTAS Y AJUSTES
+    Route::get(
+        '/reportes-contabilidad/dashboard-gerencial-ventas',
+        [DashboardGerencialVentasController::class, 'index']
+    )->name('reportes.dashboard-gerencial-ventas');
 });
 
 //CLIENTES CONTACTO CONTROLLER
@@ -782,15 +789,15 @@ Route::middleware('auth:sanctum')->group(function () {
     );
 
     Route::put('/ajustes-ventas/{id}/corregir', [AjustesVentaController::class, 'corregir'])
-    ->whereNumber('id');
-Route::post('/ajustes-ventas/{id}/devolver', [AjustesVentaController::class, 'devolver'])
-    ->whereNumber('id');
+        ->whereNumber('id');
+    Route::post('/ajustes-ventas/{id}/devolver', [AjustesVentaController::class, 'devolver'])
+        ->whereNumber('id');
 
 
-Route::get(
-    '/ajustes-ventas/buscar-numero/{numero}',
-    [AjustesVentaController::class, 'buscarPorNumero']
-)->whereNumber('numero');
+    Route::get(
+        '/ajustes-ventas/buscar-numero/{numero}',
+        [AjustesVentaController::class, 'buscarPorNumero']
+    )->whereNumber('numero');
 
 
     Route::post(
@@ -817,7 +824,7 @@ Route::get(
     );
 
     Route::get('/ajustes-ventas/{id}/imprimir', [ImpresionAjusteVentaController::class, 'imprimir'])
-    ->whereNumber('id');
+        ->whereNumber('id');
 
 
     Route::get(
@@ -829,6 +836,6 @@ Route::get(
         '/ajustes-ventas',
         [AjustesVentaController::class, 'index']
     );
-
-    
 });
+
+//CONTABILIDAD
